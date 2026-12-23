@@ -1,0 +1,239 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Audio Visualizer</title>
+
+    <style>
+body {
+    background: #050510;
+    color: white;
+    overflow: hidden;
+}
+
+canvas {
+    position: absolute;
+}
+h2 {
+    position: absolute;
+    top: 25px;
+    width: 100%;
+    text-align: center;
+    letter-spacing: 5px;
+    z-index: 2;
+}
+.controls {
+    position: absolute;
+    bottom: 25px;
+    width: 100%;
+    text-align: center;
+    z-index: 2;
+}
+input, audio {
+    margin: 8px;
+}
+audio {
+    width: 320px;
+    max-width: 90%;
+}
+input {
+    max-width: 90%;
+}
+</style>
+
+</head>
+<body>
+<h2>3D Audio Visualizer</h2>
+<canvas id="canvas"></canvas>
+<div class="controls">
+    <input type="file" id="file" accept="audio/*">
+    <br>
+    <audio id="audio" controls></audio>
+</div>
+<script>
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+
+let width, height;
+function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    width = window.innerWidth;
+    height = window.innerHeight;
+    canvas.width = width * dpr;
+    canvas.height = height * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener("resize", resize);
+resize();
+const COLS = 100;
+const ROWS = 65;
+const SPACING = 1.1;
+const file = document.getElementById("file");
+const audio = document.getElementById("audio");
+
+let rotation = 0;
+let audioCtx = null;
+let analyser = null;
+let source = null;
+let frequencyData = null;
+let audioURL = null;
+
+file.addEventListener("change", () => {
+    const selected = file.files[0];
+    if (!selected) return;
+    if (audioURL) {
+        URL.revokeObjectURL(audioURL);}
+    audioURL = URL.createObjectURL(selected);
+    audio.src = audioURL;
+    audio.load();
+});
+
+audio.addEventListener("play", async () => {
+    if (!audioCtx) {
+        audioCtx = new AudioContext();
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 512;
+        analyser.smoothingTimeConstant = 0.8;
+        frequencyData = new Uint8Array(
+        analyser.frequencyBinCount
+        );
+
+        source = audioCtx.createMediaElementSource(audio);
+        source.connect(analyser);
+        analyser.connect(audioCtx.destination);
+    }
+    if (audioCtx.state === "suspended") {
+        await audioCtx.resume();
+    }
+});
+
+function getAudioLevel(index) {
+    if (!frequencyData) return 0;
+    return frequencyData[
+    Math.min(index, frequencyData.length - 1)
+    ] / 255;
+}
+
+function project(x, y, z) {
+
+    const cos = Math.cos(rotation);
+    const sin = Math.sin(rotation);
+    const rx = x * cos - z * sin;
+    const rz = x * sin + z * cos;
+    const cameraDistance = 110;
+    const scale = 650 / (cameraDistance + rz);
+
+    return {
+x: width / 2 + rx * scale,
+y: height * 0.52 + y * scale,
+    };
+
+}
+
+function getHeight(x, z, time) {
+    const wave1 = Math.sin(x * 0.22 + time * 1.5);
+    const wave2 = Math.cos(z * 0.2 + time * 1.2);
+    const wave3 = Math.sin(
+    (x + z) * 0.12 - time * 1.8
+    );
+    const index = Math.floor(
+    ((x + COLS / 2) / COLS) *
+    (frequencyData ? frequencyData.length - 1 : 0)
+    );
+
+    const audioLevel = getAudioLevel(index);
+    const audioHeight = audioLevel * 12;
+    return (
+        wave1 * 2 +
+        wave2 * 2 +
+        wave3 * 1.5 +
+        audioHeight * (0.5 + Math.abs(wave1))
+    );
+}
+
+function getColor(x, z, alpha = 1) {
+    const hue = (x / COLS * 280 + z * 1.5 + 190) % 360;
+    return `hsla(${hue}, 100%, 60%, ${alpha})`;}
+
+function drawMesh(time) {
+    const points = [];
+    for (let row = 0; row <= ROWS; row++) {
+        points[row] = [];
+        for (let col = 0; col <= COLS; col++) {
+            const x = (col - COLS / 2) * SPACING;
+            const z = (row - ROWS / 2) * SPACING;
+            const y = -getHeight(col - COLS / 2, row - ROWS / 2, time);
+            points[row][col] = project(x, y, z);
+        }}
+
+    ctx.lineWidth = 0.7;
+    for (let row = 0; row <= ROWS; row++) {
+        for (let col = 0; col <= COLS; col++) {
+            const p = points[row][col];
+            if (col < COLS) {
+                const next = points[row][col + 1];
+                const gradient = ctx.createLinearGradient(
+                p.x, p.y, next.x, next.y
+                );
+                gradient.addColorStop(0, getColor(col, row, 0.8));
+                gradient.addColorStop(1, getColor(col + 1, row, 0.8));
+                ctx.strokeStyle = gradient;
+                ctx.beginPath();
+                ctx.moveTo(p.x, p.y);
+                ctx.lineTo(next.x, next.y);
+                ctx.stroke();
+
+            }
+            if (row < ROWS) {
+                const next = points[row + 1][col];
+                ctx.strokeStyle = getColor(col, row, 0.65);
+                ctx.beginPath();
+                ctx.moveTo(p.x, p.y);
+                ctx.lineTo(next.x, next.y);
+                ctx.stroke();
+            }}}}
+
+function drawBackground() {
+    const gradient = ctx.createRadialGradient(
+        width / 2,
+        height / 2,
+        20,
+        width / 2,
+        height / 2,
+        height
+    );
+    gradient.addColorStop(0, "#10102a");
+    gradient.addColorStop(0.5, "#080817");
+    gradient.addColorStop(1, "#02020a");
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, width, height);
+}
+
+let lastTime = 0;
+function animate(timestamp) {
+    requestAnimationFrame(animate);
+    const time = timestamp * 0.001;
+    if (timestamp - lastTime < 16) return;
+    lastTime = timestamp;
+    if (analyser && frequencyData) {
+        analyser.getByteFrequencyData(frequencyData);}
+    drawBackground();
+    rotation += 0.0008;
+    drawMesh(time);
+}
+
+requestAnimationFrame(animate);
+
+window.addEventListener("beforeunload", () => {
+    if (audioURL) {
+    URL.revokeObjectURL(audioURL);
+    }
+    if (audioCtx) {
+    audioCtx.close();
+    }
+});
+</script>
+</body>
+</html>
